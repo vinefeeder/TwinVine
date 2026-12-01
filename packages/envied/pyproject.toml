@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "envied"
-version = "6.0.0"
+version = "7.0.0"
 description = "Modular Movie, TV, and Music Archival Software."
 authors = [{ name = "rlaphoenix by hand and others with AI" }]
 requires-python = ">=3.10,<=3.16"
@@ -69,7 +69,7 @@ dependencies = [
     "jsonpath-ng>=1.8.0",
     "mutagen>=1.47.0,<2",
     "defusedxml>=0.7.1",
-    "rich-click>=1.9.8",
+    "rich-click>=1.9.8,<2",
     "mediaexport @ git+https://github.com/unshackle-dl/mediaexport@main",
     # envied specific dependencies
     "webvtt-py>=0.5.1,<0.6",
@@ -85,9 +85,9 @@ dependencies = [
 
 
 [project.urls]
-Homepage = "https://github.com/envied-dl/envied"
-Repository = "https://github.com/envied-dl/envied"
-Issues = "https://github.com/envied-dl/envied/issues"
+Homepage = "https://github.com/vinefeeder/Twinvine/"
+Repository = "https://github.com/vinefeeder/TwinVine/tree/main/packages/envied"
+Issues = "https://github.com/vinefeeder/TwinVine/issues"
 Discussions = "https://github.com/envied-dl/envied/discussions"
 Changelog = "https://github.com/envied-dl/envied/blob/master/CHANGELOG.md"
 
@@ -105,6 +105,7 @@ dev = [
     "isort>=5.13.2,<6",
     "ruff~=0.3.7"
 ]
+
 
 #[tool.hatch.build.targets.wheel]
 #packages = ["envied"]

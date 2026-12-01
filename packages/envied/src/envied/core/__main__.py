@@ -1,3 +1,15 @@
+import warnings
+
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"click.*")
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"envied\.core\.services")
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"ast")
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"pycaption.*")
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"pytest_asyncio.*")
+
+from aiohttp.web_exceptions import NotAppKeyWarning
+
+warnings.filterwarnings("ignore", category=NotAppKeyWarning)
+
 import atexit
 import logging
 import sys
