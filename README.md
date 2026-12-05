@@ -13,7 +13,7 @@ Envied is forked from unshackle github.com/unshackle-dl/unshackle and I thank th
 
 ## Take Note  
   
-* This release has taken a snapshot of the unshackle dev branch, version 7.0.0, at 24/11/2026. 
+* This release has taken a snapshot of the unshackle dev branch, version 7.1.0 release at 05/12/2026. 
 
 * Services are now fully remote.
 At first envied-run, services will be downloaded automatically.
