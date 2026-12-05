@@ -1,54 +1,32 @@
-import base64
-from typing import Any, Union
+from typing import Any, TypeGuard
 from uuid import UUID
 
-from envied.core.drm.blowfish_stripe import BlowfishStripe
+from envied.core.drm.cenc import PLACEHOLDER_KIDS
 from envied.core.drm.clearkey import ClearKey
 from envied.core.drm.clearkey_cenc import ClearKeyCENC
-from envied.core.drm.monalisa import MonaLisa
+from envied.core.drm.clearkey_ctr import ClearKeyCTR, whole_file_cipher
+from envied.core.drm.custom import CustomDRM, custom_drm
+from envied.core.drm.paged_aac import PAGED_AAC
 from envied.core.drm.playready import PlayReady
 from envied.core.drm.widevine import Widevine
 from envied.core.vault import is_null_key
 
-# BlowfishStripe stays out: the licensing paths typed on DRM_T never receive a DRM that needs no licence
-DRM_T = Union[ClearKey, ClearKeyCENC, Widevine, PlayReady, MonaLisa]
+DRM_T = ClearKey | ClearKeyCENC | Widevine | PlayReady | CustomDRM
 
 
-def drm_from_dict(data: dict[str, Any]) -> Union[Widevine, PlayReady, ClearKeyCENC]:
-    """Reconstruct a Widevine/PlayReady/ClearKeyCENC DRM instance from its ``to_dict()`` form.
+def own_cipher(drm: Any) -> bool:
+    """True for a cipher that is not CENC: it has no KID to probe and no fragment to check."""
+    return isinstance(drm, ClearKeyCTR) or (isinstance(drm, CustomDRM) and drm.plugin.media == "own")
 
-    Rebuilds the PSSH from the stored base64 (KIDs for ClearKey, which has no PSSH)
-    and re-injects any saved content keys so the resulting object can decrypt without
-    contacting a license server.
-    """
-    system = data.get("system")
-    pssh_b64 = data.get("pssh_b64")
-    kids = data.get("kids") or []
-    content_keys = data.get("content_keys") or {}
 
-    if system == "ClearKeyCENC":
-        drm: Union[Widevine, PlayReady, ClearKeyCENC] = ClearKeyCENC(kids=kids, laurl=data.get("laurl"))
-    elif not pssh_b64:
-        raise ValueError("Cannot reconstruct DRM without a stored PSSH.")
-    elif system == "PlayReady":
-        from pyplayready.system.pssh import PSSH as PlayReadyPSSH
+def device_licensed(drm: Any) -> TypeGuard[CustomDRM]:
+    """True for a plugin DRM that a plugin device licenses, which the server may license and the decode check judges."""
+    return isinstance(drm, CustomDRM) and drm.plugin.licensing == "local"
 
-        drm = PlayReady(pssh=PlayReadyPSSH(base64.b64decode(pssh_b64)), pssh_b64=pssh_b64)
-    elif system == "Widevine":
-        from pywidevine.pssh import PSSH as WidevinePSSH
 
-        wv_pssh = WidevinePSSH(pssh_b64)
-        # kids repeats the PSSH KIDs, so kids[0] is not the track's own KID; only a PSSH
-        # without KIDs needs it
-
-        drm = Widevine(pssh=wv_pssh, kid=kids[0] if kids and not wv_pssh.key_ids else None)
-    else:
-        raise ValueError(f"Unsupported DRM system for reconstruction: {system!r}")
-
-    for kid_hex, key in content_keys.items():
-        drm.content_keys[UUID(hex=kid_hex)] = key
-
-    return drm
+def held_key(drm: Any) -> bool:
+    """True for a plugin DRM that holds its content key from the start, so no licence step and no server key apply."""
+    return isinstance(drm, CustomDRM) and drm.plugin.licensing == "held"
 
 
 def drop_null_keys(drm: Any) -> None:
@@ -61,25 +39,30 @@ def drop_null_keys(drm: Any) -> None:
 
 def real_kids(drm: Any) -> list[UUID]:
     """Return the KIDs a DRM object names, without the all-zero and test-pattern placeholders."""
-    return [kid for kid in getattr(drm, "kids", None) or [] if kid.int and kid not in Widevine.PLACEHOLDER_KIDS]
+    return [kid for kid in getattr(drm, "kids", None) or [] if kid not in PLACEHOLDER_KIDS]
 
 
 def own_kids(drm: Any) -> list[UUID]:
     """Return the real KIDs that identify the track's own content key, as the DRM object knows them."""
     own = getattr(drm, "own_kids", None)
     kids = own() if callable(own) else getattr(drm, "kids", None) or []
-    return [kid for kid in kids if kid.int and kid not in Widevine.PLACEHOLDER_KIDS]
+    return [kid for kid in kids if kid not in PLACEHOLDER_KIDS]
 
 
 __all__ = (
-    "BlowfishStripe",
     "ClearKey",
     "ClearKeyCENC",
+    "ClearKeyCTR",
     "Widevine",
     "PlayReady",
-    "MonaLisa",
+    "CustomDRM",
+    "custom_drm",
+    "PAGED_AAC",
     "DRM_T",
-    "drm_from_dict",
+    "own_cipher",
+    "held_key",
+    "device_licensed",
+    "whole_file_cipher",
     "drop_null_keys",
     "is_null_key",
     "real_kids",

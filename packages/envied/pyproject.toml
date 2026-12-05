@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "envied"
-version = "7.0.0"
+version = "7.1.0"
 description = "Modular Movie, TV, and Music Archival Software."
 authors = [{ name = "rlaphoenix by hand and others with AI" }]
 requires-python = ">=3.10,<=3.16"

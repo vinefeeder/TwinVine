@@ -8,7 +8,17 @@ DOWNLOAD_CANCELLED = Event()
 DOWNLOAD_LICENCE_ONLY = Event()
 
 DEFAULT_SAMPLE = (120, 180)
+HTTP_LOGGERS = ("urllib3", "urllib3.connectionpool", "requests", "rnet", "httpx", "httpcore", "hpack", "h2")
 DOWNLOAD_ALL_DRM = Event()
+
+
+class RunCancel:
+    """The user's Ctrl+C in a download pool. A failed track never sets it, and each run starts with it clear.
+
+    Not an Event: a second Ctrl+C in its ``set`` can leave its lock held, and each thread that waits on it then hangs.
+    """
+
+    pressed = False
 
 
 class DownloadCancelled(Exception):
@@ -36,6 +46,7 @@ AUDIO_CODEC_MAP = {
     "E-AC-3": "DDP",
     "DD+": "DDP",  # Audio.Codec.EC3's value, which the REST API names a track by
     "AC-3": "DD",
+    "AC-4": "AC4",
     "DTS-UHD": "DTS-X",
     "DTS LBR": "DTS-LBR",
     "MPEG-H 3D Audio": "MPEG-H",

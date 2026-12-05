@@ -1,8 +1,9 @@
 """The manifest snapshot: the DASH and ISM parser state of a title's tracks, saved for --remote and export/import.
 
 ``capture`` saves each manifest tree as the service left it, with its filtered periods, plus a
-one-track fragment for each track that the full tree cannot identify again. ``restore`` gives
-that state back to tracks rebuilt somewhere else, where the service code does not run.
+one-track fragment for each track that the full tree cannot identify again, plus the media playlist
+text of each HLS track that holds one. ``restore`` and ``restore_playlists`` give that state back to tracks
+rebuilt somewhere else, where the service code does not run.
 """
 
 from __future__ import annotations
@@ -11,8 +12,10 @@ import base64
 import logging
 import zlib
 from copy import deepcopy
-from typing import Any, Optional
+from typing import Any
+from urllib.parse import urljoin, urlparse
 
+import m3u8
 from lxml import etree
 
 from envied.core.manifests.dash import DASH, MissingLanguageError
@@ -32,7 +35,11 @@ MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
 def capture(tracks: Tracks, level: int = zlib.Z_DEFAULT_COMPRESSION) -> Snapshot:
     """The snapshot of these tracks, JSON-safe, at zlib ``level`` (0 gives an uncompressed zlib stream)."""
     counts: dict[int, int] = {}
-    return {"manifests": whole_manifests(tracks, level, counts), "track_manifests": fragments(tracks, level, counts)}
+    return {
+        "manifests": whole_manifests(tracks, level, counts),
+        "track_manifests": fragments(tracks, level, counts),
+        "hls_playlists": playlists(tracks, level),
+    }
 
 
 def restore(tracks: Tracks, snapshot: Any, language: Any = None) -> None:
@@ -45,16 +52,14 @@ def restore(tracks: Tracks, snapshot: Any, language: Any = None) -> None:
     restore_manifests(tracks, entries(snapshot, "manifests"), budget, language)
 
 
-def parse(snapshot: Any, url: str, language: Any = None) -> Optional[Tracks]:
+def parse(snapshot: Any, url: str, language: Any = None) -> Tracks | None:
     """Every track of the saved whole manifest for ``url``, with its filtered periods, else None.
 
-    The URL also matches without its query, since a service can sign the URL it fetches. A saved
+    The URL also matches without its query, since a service can sign the URL it fetches. Of several
+    trees of one URL this is the largest; ``restored_ids`` names the tracks of the others. A saved
     manifest that does not parse gives None, so the caller can fetch the manifest instead.
     """
-    saved = [m for m in entries(snapshot, "manifests") if isinstance(m.get("url"), str)]
-    entry = next((m for m in saved if m["url"] == url), None) or next(
-        (m for m in saved if m["url"].split("?")[0] == url.split("?")[0]), None
-    )
+    entry = whole_manifest(snapshot, url)
     if entry is None:
         return None
     try:
@@ -67,9 +72,31 @@ def parse(snapshot: Any, url: str, language: Any = None) -> Optional[Tracks]:
     return tracks if tracks is not None and list(tracks) else None
 
 
-def fragment_ids(snapshot: Any) -> set[str]:
-    """The ids of the tracks the snapshot holds a one-track fragment for."""
-    return {str(e["track_id"]) for e in entries(snapshot, "track_manifests") if e.get("track_id") is not None}
+def whole_manifest(snapshot: Any, url: str) -> dict[str, Any] | None:
+    """The entry ``parse`` reads: the first saved whole manifest of ``url``, else of ``url`` without its query."""
+    saved = [m for m in entries(snapshot, "manifests") if isinstance(m.get("url"), str)]
+    return next((m for m in saved if m["url"] == url), None) or next(
+        (m for m in saved if m["url"].split("?")[0] == url.split("?")[0]), None
+    )
+
+
+def restored_ids(snapshot: Any, url: str) -> set[str]:
+    """The ids of the tracks that ``restore`` binds by id and ``parse(snapshot, url)`` does not give.
+
+    These are the tracks with a one-track fragment and the tracks of each other saved whole manifest.
+    """
+    picked = whole_manifest(snapshot, url)
+    ids = {str(e["track_id"]) for e in entries(snapshot, "track_manifests") if e.get("track_id") is not None}
+    for entry in entries(snapshot, "manifests"):
+        if entry is not picked:
+            ids |= track_ids(entry)
+    return ids
+
+
+def track_ids(entry: dict[str, Any]) -> set[str]:
+    """The ids of the tracks a whole-manifest entry restores; an entry from an older capture names none."""
+    ids = entry.get("track_ids")
+    return set(map(str, ids)) if isinstance(ids, list) else set()
 
 
 def entries(snapshot: Any, key: str) -> list[dict[str, Any]]:
@@ -78,18 +105,31 @@ def entries(snapshot: Any, key: str) -> list[dict[str, Any]]:
     return [e for e in value if isinstance(e, dict)] if isinstance(value, list) else []
 
 
+def shared_url(url: Any) -> str | None:
+    """``url`` as a string, else None for no URL or a file: URL, which names a path on this machine only."""
+    return str(url) if url and not str(url).lower().startswith("file:") else None
+
+
+def deflate(data: bytes, level: int) -> str:
+    return base64.b64encode(zlib.compress(data, level)).decode("ascii")
+
+
+def inflate(data: str, budget: list[int]) -> bytes:
+    """The saved bytes. ``budget[0]`` is the inflated byte count still allowed; this call takes its share."""
+    from envied.core.api.compression import safe_inflate
+
+    out = safe_inflate(base64.b64decode(data), budget[0])
+    budget[0] -= len(out)
+    return out
+
+
 def pack(element: Any, level: int) -> str:
-    xml_bytes = etree.tostring(element, xml_declaration=True, encoding="UTF-8")
-    return base64.b64encode(zlib.compress(xml_bytes, level)).decode("ascii")
+    return deflate(etree.tostring(element, xml_declaration=True, encoding="UTF-8"), level)
 
 
 def unpack(data: str, budget: list[int]) -> Any:
-    """The saved tree. ``budget[0]`` is the inflated byte count still allowed; this call takes its share."""
-    from envied.core.api.compression import safe_inflate
-
-    xml_bytes = safe_inflate(base64.b64decode(data), budget[0])
-    budget[0] -= len(xml_bytes)
-    return etree.fromstring(xml_bytes)
+    """The saved tree, inflated within ``budget`` as ``inflate`` does."""
+    return etree.fromstring(inflate(data, budget))
 
 
 def counted(manifest: Any, tag: str, counts: dict[int, int]) -> int:
@@ -100,33 +140,54 @@ def counted(manifest: Any, tag: str, counts: dict[int, int]) -> int:
 
 
 def whole_manifests(tracks: Tracks, level: int, counts: dict[int, int]) -> list[dict[str, Any]]:
-    """One entry per manifest URL, and for DASH its filtered period ids.
+    """One entry per manifest tree of each URL, with the ids of its tracks, and for DASH its filtered period ids.
 
-    When tracks of one URL point at different trees (a one-track fragment restored on a remote
-    client, or a tree a service built for one track), capture saves the tree with the most tracks.
+    One URL can hold several trees (a service that merges a second manifest under it), so each entry
+    names the tracks it restores. A tree whose every track has a one-track fragment (a fragment
+    restored on a remote client) is left out when another tree holds its URL. Capture saves equal trees
+    once, and the largest tree of a URL first, which is the one a reader that takes only the first entry expects.
     """
-    best: dict[str, tuple[int, str, dict[str, Any]]] = {}
+    trees: dict[str, dict[int, dict[str, Any]]] = {}
     for track in tracks:
         if not track.url:
             continue
         for kind, tag in (("dash", ".//Representation"), ("ism", ".//QualityLevel")):
             data = track.data.get(kind) or {}
             if data.get("manifest") is not None:
+                size = counted(data["manifest"], tag, counts)
                 break
         else:
             continue
-        url = str(track.url)
-        size = counted(data["manifest"], tag, counts)
-        if url not in best or size > best[url][0]:
-            best[url] = (size, kind, data)
+        tree = trees.setdefault(str(track.url), {}).setdefault(
+            id(data["manifest"]), {"kind": kind, "data": data, "size": size, "ids": [], "fragmented": True}
+        )
+        tree["ids"].append(str(track.id))
+        tree["fragmented"] = tree["fragmented"] and has_fragment(data, counts)
 
     out: list[dict[str, Any]] = []
-    for url, (_, kind, data) in best.items():
-        entry: dict[str, Any] = {"type": kind, "url": url, "data": pack(data["manifest"], level)}
-        if kind == "dash":
-            entry["filtered_period_ids"] = list(data.get("filtered_period_ids") or [])
-        out.append(entry)
+    for url, by_tree in trees.items():
+        group = sorted(by_tree.values(), key=lambda t: t["size"], reverse=True)
+        saved: dict[tuple[Any, ...], dict[str, Any]] = {}
+        for tree in [t for t in group if not t["fragmented"]] or group[:1]:
+            kind, data = tree["kind"], tree["data"]
+            raw = etree.tostring(data["manifest"], xml_declaration=True, encoding="UTF-8")
+            periods = list(data.get("filtered_period_ids") or []) if kind == "dash" else None
+            key = (kind, raw, *(periods or []))
+            if key not in saved:
+                saved[key] = {"type": kind, "url": url, "data": deflate(raw, level), "track_ids": []}
+                if periods is not None:
+                    saved[key]["filtered_period_ids"] = periods
+            saved[key]["track_ids"] += tree["ids"]
+        out += saved.values()
     return out
+
+
+def has_fragment(dash: dict[str, Any], counts: dict[int, int]) -> bool:
+    """Whether ``fragments`` saves a one-track MPD for a track with this DASH data."""
+    manifest, adaptation_set = dash.get("manifest"), dash.get("adaptation_set")
+    if manifest is None or adaptation_set is None:
+        return False
+    return adaptation_set.getroottree().getroot() is not manifest or counted(manifest, ".//Representation", counts) <= 1
 
 
 def one_track_period(period: Any, adaptation_set: Any, representation: Any) -> Any:
@@ -155,12 +216,10 @@ def fragments(tracks: Tracks, level: int, counts: dict[int, int]) -> list[dict[s
     out: list[dict[str, Any]] = []
     for track in tracks:
         dash = track.data.get("dash") or {}
-        manifest = dash.get("manifest")
-        adaptation_set = dash.get("adaptation_set")
-        if manifest is None or adaptation_set is None:
+        if not has_fragment(dash, counts):
             continue
-        if adaptation_set.getroottree().getroot() is manifest and counted(manifest, ".//Representation", counts) > 1:
-            continue
+        manifest = dash["manifest"]
+        adaptation_set = dash["adaptation_set"]
 
         root = etree.Element("MPD", dict(manifest.attrib))
         for child in manifest:
@@ -169,9 +228,11 @@ def fragments(tracks: Tracks, level: int, counts: dict[int, int]) -> list[dict[s
         period = dash.get("period")
         representation = dash.get("representation")
         periods = manifest.findall("Period")
-        durations = dict(zip(map(id, periods), DASH.period_durations(manifest)))
+        durations = dict(zip(map(id, periods), DASH.period_durations(manifest), strict=True))
 
-        def kept(source: Any, new_period: Any) -> None:
+        def kept(
+            source: Any, new_period: Any, durations: dict[int, float | None] = durations, root: Any = root
+        ) -> None:
             """Append a fragment period with its duration written out, as the periods dropped beside it are gone."""
             duration = durations.get(id(source))
             if duration is not None and not new_period.get("duration"):
@@ -199,6 +260,63 @@ def fragments(tracks: Tracks, level: int, counts: dict[int, int]) -> list[dict[s
             }
         )
     return out
+
+
+def playlists(tracks: Tracks, level: int) -> list[dict[str, Any]]:
+    """The media playlist text of each track that holds one, with the track URL it resolves against.
+
+    A ``from_file`` playlist is read here, so the other side never needs this machine's path.
+    """
+    out: list[dict[str, Any]] = []
+    for track in tracks:
+        if track.descriptor is not Track.Descriptor.HLS:
+            continue
+        try:
+            text = track.held_playlist()
+        except (OSError, UnicodeDecodeError) as e:
+            log.warning("Not saving the playlist of track %s: %s", track.id, e)
+            continue
+        if text is not None:
+            out.append({"track_id": str(track.id), "url": shared_url(track.url), "data": deflate(text.encode(), level)})
+    return out
+
+
+def check_playlist(text: str, url: str | None) -> None:
+    """Raise ValueError unless ``text`` is a media playlist whose every segment and init URI is http(s)."""
+    playlist = m3u8.loads(text, uri=url)
+    if playlist.is_variant or not playlist.segments:
+        raise ValueError("is not a media playlist")
+    for segment in playlist.segments:
+        for uri in filter(None, (segment.uri, segment.init_section and segment.init_section.uri)):
+            scheme = urlparse(urljoin(url or "", uri)).scheme
+            if scheme not in ("http", "https"):
+                raise ValueError(f"has a {scheme or 'relative'} segment URI")
+
+
+def restore_playlists(tracks: Tracks, snapshot: Any) -> None:
+    """Give each track the playlist text the snapshot holds for it, by track id, and drop a track whose text fails.
+
+    The text must pass ``check_playlist`` against the URL it was saved with, so a peer cannot name a local file.
+    """
+    budget = [MAX_SNAPSHOT_BYTES]
+    by_id = {str(t.id): t for t in tracks}
+    refused: set[str] = set()
+    for entry in entries(snapshot, "hls_playlists"):
+        track = by_id.get(str(entry.get("track_id")))
+        if track is None or not isinstance(entry.get("data"), str):
+            continue
+        url = entry.get("url") if isinstance(entry.get("url"), str) else None
+        try:
+            if url is not None and url != track.url:
+                raise ValueError("was saved for another URL")
+            text = inflate(entry["data"], budget).decode("utf-8")
+            check_playlist(text, url)
+        except Exception as e:
+            log.warning("Refusing track %s: its HLS playlist %s", track.id, e)
+            refused.add(str(track.id))
+            continue
+        track.data["hls"]["playlist_text"] = text
+    tracks.drop(refused)
 
 
 def restore_fragments(tracks: Tracks, saved: list[dict[str, Any]], budget: list[int]) -> None:
@@ -229,7 +347,7 @@ def restore_fragments(tracks: Tracks, saved: list[dict[str, Any]], budget: list[
         track.descriptor = Track.Descriptor.DASH
 
 
-def to_tracks(entry: dict[str, Any], language: Any, budget: list[int]) -> Optional[Tracks]:
+def to_tracks(entry: dict[str, Any], language: Any, budget: list[int]) -> Tracks | None:
     """The tracks of one whole-manifest entry, with the service's filtered periods dropped again."""
     root = unpack(entry["data"], budget)
     if entry.get("type") == "dash":
@@ -247,12 +365,17 @@ def has_data(track: Any) -> bool:
 
 
 def restore_manifests(tracks: Tracks, saved: list[dict[str, Any]], budget: list[int], fallback: Any = None) -> None:
-    """Re-parse each whole manifest and copy ``data`` to the tracks that match, by id or by attributes."""
+    """Re-parse each whole manifest and copy ``data`` to the tracks that match, by id or by attributes.
+
+    A track that an entry's ``track_ids`` names matches only in that entry's tree. A snapshot
+    from an older capture names none, and an entry that does not parse binds none, so those
+    tracks match in every tree.
+    """
     targets = [t for t in tracks if not has_data(t)]
     if not targets:
         return
     language = next((t.language for t in tracks if t.language and str(t.language) != "und"), fallback)
-    parsed: list[Any] = []
+    parsed: list[tuple[set[str], list[Any]]] = []
     for entry in saved:
         if not isinstance(entry.get("data"), str) or not isinstance(entry.get("url"), str):
             continue
@@ -261,11 +384,12 @@ def restore_manifests(tracks: Tracks, saved: list[dict[str, Any]], budget: list[
         except Exception as e:
             log.warning("Failed to re-parse %s manifest from %s: %s", entry.get("type"), entry.get("url"), e)
             continue
-        if local is not None:
-            parsed += list(local)
+        parsed.append((track_ids(entry), list(local or [])))
+    every = [t for _, local_tracks in parsed for t in local_tracks]
 
     for track in targets:
-        matched = match_track(track, parsed)
+        own = next((local_tracks for ids, local_tracks in parsed if str(track.id) in ids), every)
+        matched = match_track(track, own)
         if matched and has_data(matched):
             track.data.update(matched.data)
             track.descriptor = matched.descriptor
@@ -273,14 +397,14 @@ def restore_manifests(tracks: Tracks, saved: list[dict[str, Any]], budget: list[
                 track.drm = matched.drm
 
 
-def same_bitrate(local: Optional[int], remote: Optional[int]) -> bool:
+def same_bitrate(local: int | None, remote: int | None) -> bool:
     """Equal to the nearest kb/s. A server that predates ``bitrate_bps`` rounds to kb/s in transit."""
     if not local or not remote:
         return not local and not remote
     return round(local / 1000) == round(remote / 1000)
 
 
-def match_track(remote_track: Track, local_tracks: list) -> Optional[Track]:
+def match_track(remote_track: Track, local_tracks: list) -> Track | None:
     """Find the locally-parsed track that matches a remote track by ID or by attributes.
 
     A range matches the ones ``PROBED_RANGES`` lets the server's probe relabel it to, because the local

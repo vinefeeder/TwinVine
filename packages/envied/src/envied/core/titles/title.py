@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from typing import Any, Optional, Union
+from pathlib import Path
+from typing import Any
 
 from langcodes import Language
 from pymediainfo import MediaInfo
@@ -17,7 +18,7 @@ from envied.core.tracks import Tracks, Video
 from envied.core.utilities import spoken_language, standard_resolution
 
 
-def rename(name: Optional[str]) -> str:
+def rename(name: str | None) -> str:
     """Return the user's `codec_names` override for a filename label, read here so per-service overrides are covered."""
     value = config.codec_names.get(name, name) if name else name
     return "" if value is None else str(value)
@@ -25,7 +26,7 @@ def rename(name: Optional[str]) -> str:
 
 class Title:
     def __init__(
-        self, id_: Any, service: type, language: Optional[Union[str, Language]] = None, data: Optional[Any] = None
+        self, id_: Any, service: type, language: str | Language | None = None, data: Any | None = None
     ) -> None:
         """
         Media Title from a Service.
@@ -59,8 +60,9 @@ class Title:
         self.service = service
         self.language = language
         self.data: Any = data
-        self.anime: Optional[bool] = None
-        self.daily: Optional[bool] = None
+        self.anime: bool | None = None
+        self.daily: bool | None = None
+        self.metadata_provider: str | None = None
 
         self.tracks = Tracks()
 
@@ -72,6 +74,9 @@ class Title:
     def build_base_template_context(self, media_info: MediaInfo, show_service: bool = True) -> dict:
         """Build base template context dictionary from MediaInfo.
 
+        {atmos} also reads Audio.atmos of the title tracks in the file, since MediaInfo shows no
+        JOC on AC-4: the track the file was parsed from, else each track of a codec the file holds.
+
         Extracts video, audio, HDR, HFR, and multi-language information shared
         across all title types. Subclasses should call this and extend the
         returned dict with their specific fields (e.g., season/episode).
@@ -82,7 +87,7 @@ class Title:
         primary_audio_track = next(
             (
                 t
-                for t, lang in zip(media_info.audio_tracks, spoken_audio)
+                for t, lang in zip(media_info.audio_tracks, spoken_audio, strict=True)
                 if original_lang_tag and lang == original_lang_tag
             ),
             next(iter(media_info.audio_tracks), None),
@@ -146,6 +151,8 @@ class Title:
                         and profile.startswith(("dvhe.07", "dvhe.08"))
                     ):
                         base_layer = "HDR"
+                    if "HDR Vivid" in primary_video_track.hdr_format:
+                        base_layer = DYNAMIC_RANGE_MAP["HDR Vivid"]
                     if base_layer and base_layer != "DV":
                         context["hdr"] += f".{base_layer}"
                 elif (primary_video_track.hdr_format or "").startswith("HDR Vivid"):
@@ -180,7 +187,20 @@ class Title:
                 channel_count = primary_audio_track.channel_s or primary_audio_track.channels or 0
                 channels = float(channel_count)
 
-            has_atmos = any("JOC" in (t.format_additionalfeatures or "") or t.joc for t in media_info.audio_tracks)
+            file_path = next(
+                (Path(g.complete_name) for g in getattr(media_info, "general_tracks", ()) if g.complete_name), None
+            )
+            file_codecs = {AUDIO_CODEC_MAP.get(t.format, t.format) for t in media_info.audio_tracks}
+            file_audio = [a for a in self.tracks.audio if file_path and a.path == file_path]
+            if not file_audio:
+                file_audio = [
+                    a
+                    for a in self.tracks.audio
+                    if a.codec and AUDIO_CODEC_MAP.get(a.codec.value, a.codec.value) in file_codecs
+                ]
+            has_atmos = any(
+                "JOC" in (t.format_additionalfeatures or "") or t.joc for t in media_info.audio_tracks
+            ) or any(a.atmos for a in file_audio)
 
             if heights:
                 channels_str = f"{len(positions) - heights - lfe}.{lfe}.{heights}"
