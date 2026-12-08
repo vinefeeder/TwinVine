@@ -1,3 +1,11 @@
+import warnings
+
+warnings.filterwarnings(
+    "ignore",
+    category=SyntaxWarning,
+    module=r"tinycss(\..*)?$",
+)
+
 from PyQt6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QLabel,QLineEdit,QPushButton,QCheckBox,QFrame,)
 from PyQt6.QtCore import Qt, QProcess 
 from PyQt6.QtGui import QPalette, QColor
@@ -17,7 +25,6 @@ from rich.console import Console
 from .parsing_utils import prettify
 import click
 import subprocess
-#from .batchloader import batchload
 import pkgutil
 from .pretty import catppuccin_mocha
 from .config_loader import load_config_with_fallback, get_bool, project_config_path, save_project_config
@@ -674,8 +681,8 @@ def cli(service_folder, list_services, select_series):
         base_path = os.path.abspath(service_folder)
     else:
         base_path = (
-            os.path.abspath(os.path.join("packages/vinefeeder/src/vinefeeder/services", service_folder))
-            if service_folder != "services"
+            os.path.abspath(os.path.join("packages/vinefeeder/src/vinefeeder/", service_folder))
+            if service_folder == "services"
             else os.path.abspath("services")
         )
 

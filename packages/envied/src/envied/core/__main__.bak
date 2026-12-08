@@ -1,0 +1,36 @@
+# deal with script warnings here rather than in pyproject.yaml for better scope
+# place before imports
+import warnings
+
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"click.*")
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"envied\.core\.services")
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"ast")
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"pycaption.*")
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"pytest_asyncio.*")
+
+from aiohttp.web_exceptions import NotAppKeyWarning
+
+warnings.filterwarnings("ignore", category=NotAppKeyWarning)
+
+# Banner for envied - replace def
+def print_banner() -> None:
+    console.print(
+        Padding(
+            Group(
+                Text(
+                r"░█▀▀░█▀█░█░█░▀█▀░█▀▀░█▀▄" + "\n"
+                r"░█▀▀░█░█░▀▄▀░░█░░█▀▀░█░█" + "\n"
+                r"░▀▀▀░▀░▀░░▀░░▀▀▀░▀▀▀░▀▀░" + "\n" ,
+                    style="ascii.art",
+                ),
+                Text("  ...more than unshackled...", style = "ascii.art"),
+                f"\nv [repr.number]{__version__}[/] - https://github.com/vinefeeder/TwinVine - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n",
+            ),
+            (1, 11, 1, 10),
+            expand=True,
+        ),
+        justify="center",
+        )
+
+
+
