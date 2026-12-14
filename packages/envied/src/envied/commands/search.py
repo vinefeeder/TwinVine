@@ -11,6 +11,7 @@ from rich.rule import Rule
 from rich.tree import Tree
 
 from envied.core import login, process_exit
+from envied.core.cdm.choice import service_clients
 from envied.core.config import config
 from envied.core.console import console
 from envied.core.constants import context_settings
@@ -112,7 +113,14 @@ def search(
             log.info(resolved.line)
             keys["proxy_query"] = resolved.query
 
-    launch(ctx, keys, ContextData(config=service_config, cdm=None, proxy_providers=proxy_providers, profile=profile))
+    cdm_clients = service_clients(config.cdm, service, config.credentials)
+    launch(
+        ctx,
+        keys,
+        ContextData(
+            config=service_config, cdm=None, proxy_providers=proxy_providers, profile=profile, cdm_clients=cdm_clients
+        ),
+    )
 
 
 @search.result_callback()

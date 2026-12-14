@@ -6,7 +6,7 @@ import struct
 import subprocess
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from copy import copy
 from dataclasses import dataclass
 from enum import Enum
@@ -21,14 +21,13 @@ from langcodes import Language
 from requests import Session
 from requests.adapters import HTTPAdapter, Retry
 
-from envied.core import binaries
+from envied.core import binaries, plugins
 from envied.core.cdm.choice import SYSTEMS
 from envied.core.cdm.detect import cdm_system, is_playready_cdm
 from envied.core.config import config
 from envied.core.constants import DOWNLOAD_CANCELLED, DOWNLOAD_LICENCE_ONLY, DownloadCancelled
 from envied.core.downloaders.requests import requests
 from envied.core.drm import DRM_T, CustomDRM, PlayReady, Widevine
-from envied.core.drm.cbcs import SampleDecrypter
 from envied.core.drm.cenc import cenc_key, init_kid
 from envied.core.drm.verify import (
     children,
@@ -401,8 +400,6 @@ class DownloadContext:
     cdm: object | None = None
     on_segments: Callable[["Track", list[Any]], None] | None = None
     """Called by the HLS step with a track and its wanted media segments, before they download."""
-    sample_decrypter: Callable[[int], bytes | SampleDecrypter] | None = None
-    """The service's key or `cbcs.SampleDecrypter` for a 1-based `stsd` entry, for a track it decrypts itself."""
     fairplay_bridge: bool = False
     """The service has a FairPlay bridge hook, so the HLS step may license a FairPlay-only track as PlayReady or Widevine."""
 
@@ -513,7 +510,6 @@ class Track:
 
         self.id = id_
 
-        # TODO: Currently using OnFoo event naming, change to just segment_filter
         self.OnSegmentFilter: Callable | None = None
         self.sample_start: float = 0.0
         self.sample_bytes: tuple[bytes, str] | None = None
@@ -631,6 +627,9 @@ class Track:
 
         - "own_stream_only": bool - Mux only the track of the same kind from the file: a video
           without the audio its file holds, or an audio track without the video in its file.
+        - "audio_variant": bool - An audio track that is a different mix of the film (a
+          commentary, an isolated score). Selection keeps the best one of each track name beside
+          the main audio of its language, so give each mix its own name.
 
         You should not add, change, or remove any data within reserved keys.
         You may use their data, but note that these values can change or be removed
@@ -649,21 +648,26 @@ class Track:
     @property
     def drm_preference(self) -> str | None:
         """
-        DRM system this track must license with, one of the names in DRM_PREFERENCE_TYPES.
+        DRM system this track must license with, one of the names in DRM_PREFERENCE_TYPES or a DRM plugin id.
 
         None (the default) lets the loaded CDM choose. Set it when the manifest advertises more
-        than one DRM system but only one of them licenses this track.
+        than one DRM system but only one of them licenses this track. A plugin id reads as None while no
+        plugin of that id is loaded.
         """
-        return self._drm_preference
+        if self._drm_preference in DRM_PREFERENCE_TYPES or plugins.get(self._drm_preference):
+            return self._drm_preference
+        return None
 
     @drm_preference.setter
     def drm_preference(self, value: str | None) -> None:
         if value is None:
             self._drm_preference = None
             return
-        if not isinstance(value, str) or value.lower() not in DRM_PREFERENCE_TYPES:
+        if not isinstance(value, str) or not (
+            value.lower() in DRM_PREFERENCE_TYPES or plugins.ID.fullmatch(value.lower())
+        ):
             raise ValueError(
-                f"Expected drm_preference to be one of {sorted(DRM_PREFERENCE_TYPES)} or None, not {value!r}"
+                f"Expected drm_preference to be one of {sorted(DRM_PREFERENCE_TYPES)}, a plugin id or None, not {value!r}"
             )
         self._drm_preference = value.lower()
 
@@ -694,8 +698,8 @@ class Track:
 
     def prefers_playready(self, cdm: object | None) -> bool:
         """Whether to try PlayReady before Widevine. The track's preference wins over the loaded CDM."""
-        if self._drm_preference:
-            return DRM_PREFERENCE_TYPES[self._drm_preference] is PlayReady
+        if wanted := DRM_PREFERENCE_TYPES.get(self._drm_preference or ""):
+            return wanted is PlayReady
         return is_playready_cdm(cdm)
 
     def pssh_order(self, cdm: object | None) -> tuple[type[Widevine] | type[PlayReady], ...]:
@@ -740,14 +744,13 @@ class Track:
         adaptive_workers: bool = False,
         download_processes: int = 1,
         on_segments: Callable[["Track", list[Any]], None] | None = None,
-        sample_decrypter: Callable[[int], bytes | SampleDecrypter] | None = None,
         fairplay_bridge: bool = False,
     ) -> None:
         """Download and optionally Decrypt this Track, then emit TRACK_DOWNLOADED.
 
         For a URL-descriptor Video or Audio track with no `drm` set, unshackle probes the DRM from the
         track's init data and stores it on the track, so a service need not declare `drm` itself.
-        `sample_decrypter` and `fairplay_bridge` go on the DownloadContext.
+        `fairplay_bridge` goes on the DownloadContext.
         """
         from envied.core.manifests import DASH, HLS, ISM, url
         from envied.core.manifests.segment_pipeline import licensing
@@ -823,7 +826,6 @@ class Track:
                 license_widevine=prepare_drm,
                 cdm=cdm,
                 on_segments=on_segments,
-                sample_decrypter=sample_decrypter,
                 fairplay_bridge=fairplay_bridge,
             )
             if self.descriptor in manifest_parsers:
@@ -930,8 +932,7 @@ class Track:
         if not self.drm:
             return None
 
-        if self._drm_preference:
-            wanted = DRM_PREFERENCE_TYPES[self._drm_preference]
+        if wanted := DRM_PREFERENCE_TYPES.get(self._drm_preference or ""):
             for drm in self.drm:
                 if isinstance(drm, wanted):
                     return drm
@@ -1028,11 +1029,15 @@ class Track:
             text = utf8_text(response)
         return text
 
-    def load_drm_from_playlist(self, session: Any = None, bridge: bool = False) -> bool:
+    def load_drm_from_playlist(self, session: Any = None, bridge: bool = False, claims: Collection[str] = ()) -> bool:
         """Load the Widevine and PlayReady DRM of the EXT-X-KEY and EXT-X-SESSION-KEY tags of this track's playlist.
 
         It skips a tag that gives no DRM, and raises ValueError when the fetch fails or when every such tag fails.
-        With ``bridge`` it builds both stubs for the key IDs that ``HLS.get_bridge_kids`` finds when no tag gives a DRM.
+        When no tag gives a DRM, the plugin that claims the first tag whose KEYFORMAT is in ``claims`` gets its
+        ``served_drms``, which raise a coded ClickException for a track the server cannot license; else, with
+        ``bridge``, the key IDs that ``HLS.get_bridge_kids`` finds go on both stubs. The bridge goes first unless
+        ``drm_preference`` names that plugin. When ``drm_preference`` names the plugin of a claimed tag, that plugin
+        gets the track and the Widevine and PlayReady tags give no DRM.
         """
         if self.drm:
             self.needs_drm_loading = False
@@ -1041,6 +1046,7 @@ class Track:
         import m3u8
 
         from envied.core.manifests.hls import HLS
+        from envied.core.manifests.hls_keys import keyformat
 
         session = self.session or session or run_proxy.fallback_session()
         try:
@@ -1052,8 +1058,19 @@ class Track:
         drm_list: list[DRM_T] = []
         error: Exception | None = None
         keys = playlist.keys or []
+        preferred = next(
+            (
+                key
+                for key in keys
+                if key
+                and keyformat(key) in claims
+                and (owner := plugins.claiming(key.keyformat))
+                and owner.id == self.drm_preference
+            ),
+            None,
+        )
         for key in [*keys, *(k for k in playlist.session_keys or [] if k not in keys)]:
-            if not cenc_key(key):
+            if preferred or not cenc_key(key):
                 continue
             try:
                 drm_list.append(HLS.get_drm_or_probe(key, playlist, self, probe_session=session))
@@ -1062,11 +1079,22 @@ class Track:
                 error = e
         if error and not drm_list:
             raise ValueError(f"Failed to load DRM from playlist for track {self.id}: {error}")
-        if bridge and not drm_list:
+        claimed = preferred or (
+            None if drm_list else next((key for key in keys if key and keyformat(key) in claims), None)
+        )
+        plugin = plugins.claiming(claimed.keyformat) if claimed else None
+        if plugin and bridge and self.drm_preference != plugin.id:
+            plugin = None
+        if not drm_list and (plugin or bridge):
+            from envied.core.manifests.hls_key_plan import served_drms
+
             segments = [
                 s for s in playlist.segments if not (callable(self.OnSegmentFilter) and self.OnSegmentFilter(s))
             ]
-            if kids := HLS.get_bridge_kids(playlist, segments, self, HLS.init_reader(playlist, session)):
+            read_init = HLS.init_reader(playlist, session)
+            if plugin:
+                drm_list = served_drms(playlist, segments, self, plugin, read_init)
+            elif kids := HLS.get_bridge_kids(playlist, segments, self, read_init):
                 drm_list = [HLS.bridge_stub(system, kids) for system in SYSTEMS]
         if drm_list:
             self.drm = drm_list

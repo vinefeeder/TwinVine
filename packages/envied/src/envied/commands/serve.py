@@ -1,5 +1,4 @@
 import asyncio
-import hmac
 import logging
 import re
 import signal
@@ -28,6 +27,7 @@ from envied.core.api.handlers import (
     dashboard_authentication,
     dashboard_key,
     drop_identity_cache,
+    key_matches,
     rate_limit_response,
     request_secret_key,
     server_account_regions,
@@ -41,6 +41,7 @@ from envied.core.api.stats import (
     stats,
     stats_middleware,
 )
+from envied.core.cdm.choice import quality_key
 from envied.core.config import Config, config
 from envied.core.console import console
 from envied.core.constants import HTTP_LOGGERS, context_settings
@@ -187,6 +188,12 @@ def _prepare_serve(serve: dict, no_key: bool, app_config: Any = None) -> str | N
             raise ValueError(f"serve.tiers.{tier_name} must be a mapping of setting to value")
         if problem := rate_limit_error(f"serve.tiers.{tier_name}", tier_cfg.get("rate_limit")):
             raise ValueError(problem)
+    for tag, entry in ((app_config or config).cdm or {}).items():
+        if isinstance(entry, dict):
+            try:
+                quality_key(entry, 1)
+            except ValueError as e:
+                log.warning(f"Remote sessions ignore the quality keys of cdm.{tag}: {e}")
     for user_key in api_keys(serve):
         policy = KeyPolicy.of(user_key, serve)
         username = policy.username or user_key[:8] + "..."
@@ -563,8 +570,8 @@ def serve(
                     secret_key = request_secret_key(request)
                     if request.path.startswith(DASHBOARD_PREFIX):
                         return await handler(request)
-                    known = bool(secret_key) and any(
-                        hmac.compare_digest(secret_key, k) for k in request.app["config"]["users"]
+                    known = (
+                        any(key_matches(secret_key, k) for k in request.app["config"]["users"]) if secret_key else False
                     )
                     if request.path != HEALTH_ROUTE and secret_key and known:
                         limited = rate_limit_response(secret_key)

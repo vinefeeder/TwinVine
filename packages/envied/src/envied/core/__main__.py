@@ -1,4 +1,5 @@
 # deal with script warnings here rather than in pyproject.yaml for better scope
+# place before imports
 import warnings
 
 warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"click.*")
@@ -33,6 +34,7 @@ from envied.core.update_checker import UpdateChecker
 from envied.core.utilities import close_debug_logger, init_debug_logger
 
 
+# Banner for envied - replace def
 def print_banner() -> None:
     console.print(
         Padding(

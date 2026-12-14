@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import json
 import logging
@@ -89,6 +88,8 @@ class ServerStats:
     mode: str = "full"
     requests_total: int = 0
     requests_rejected: int = 0
+    bytes_in: int = 0
+    bytes_out: int = 0
     keys: dict[str, KeyStats] = field(default_factory=dict)
     errors: dict[str, Counter] = field(default_factory=lambda: defaultdict(Counter))  # service -> error_code -> count
 
@@ -153,6 +154,9 @@ class ServerStats:
             "uptime_seconds": int(time.time() - self.started_at),
             "requests_total": self.requests_total,
             "requests_rejected": self.requests_rejected,
+            "bytes_in": self.bytes_in,
+            "bytes_out": self.bytes_out,
+            "cpu_seconds": round(time.process_time(), 2),
             "requests_by_key": dict(self.requests_by_key),
             "errors": {service: dict(codes) for service, codes in self.errors.items()},
         }
@@ -163,7 +167,7 @@ stats = ServerStats()
 
 @web.middleware
 async def stats_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
-    from envied.core.api.handlers import request_secret_key
+    from envied.core.api.handlers import caller_key, request_secret_key
     from envied.core.api.sanitize import sanitize_log
 
     stats.requests_total += 1
@@ -171,6 +175,9 @@ async def stats_middleware(request: web.Request, handler: Any) -> web.StreamResp
     response = await handler(request)
     status = response.get("late_status", response.status)
     bytes_out = getattr(response, "content_length", None) or response.body_length
+    if not request.path.startswith("/api/dashboard/"):
+        stats.bytes_in += 0 if status == 401 else request.content.total_bytes
+        stats.bytes_out += bytes_out
     key = None if status == 401 else configured_key(request_secret_key(request))
     if status == 401:
         stats.requests_rejected += 1
@@ -183,21 +190,24 @@ async def stats_middleware(request: web.Request, handler: Any) -> web.StreamResp
             entry.rejected += 1
     session_id = request.match_info.get("session_id")
     if session_id and request.method != "OPTIONS" and not request.path.endswith("/logs"):
-        from envied.core.api.session_store import get_session_store
+        from envied.core.api.session_store import get_session_store, holds
 
-        get_session_store().record_action(
-            session_id,
-            {
-                "ts": time.time(),
-                "method": request.method,
-                "action": request.path.split(f"/{session_id}", 1)[-1].strip("/") or "info",
-                "query": dict(request.query),
-                "status": status,
-                "ms": round((time.perf_counter() - started) * 1000, 1),
-                "bytes_in": request.content_length or 0,
-                "bytes_out": bytes_out,
-            },
-        )
+        store = get_session_store()
+        held = store.peek(session_id)
+        if held is not None and holds(held, caller_key(request), request.remote):
+            store.record_action(
+                session_id,
+                {
+                    "ts": time.time(),
+                    "method": request.method,
+                    "action": request.path.split(f"/{session_id}", 1)[-1].strip("/") or "info",
+                    "query": dict(request.query),
+                    "status": status,
+                    "ms": round((time.perf_counter() - started) * 1000, 1),
+                    "bytes_in": request.content.total_bytes,
+                    "bytes_out": bytes_out,
+                },
+            )
     error = response.get("error")
     if error:
         service = await _request_service(request, session_id)
@@ -323,12 +333,11 @@ def _key_fields(secret_key: str | None) -> dict[str, str]:
 
 def _reply_json(response: Any) -> dict[str, Any]:
     """The JSON object a handler answered, or ``{}``. ``compression_middleware`` runs inside the
-    CDM log middleware, so the body can arrive as gzip."""
+    CDM log middleware, so the body can arrive compressed."""
+    from envied.core.api.compression import decode_body
+
     try:
-        body = response.body
-        if response.headers.get("Content-Encoding") == "gzip":
-            body = gzip.decompress(body)
-        data = json.loads(body)
+        data = json.loads(decode_body(response.body, response.headers.get("Content-Encoding")))
     except Exception:
         return {}
     return data if isinstance(data, dict) else {}
