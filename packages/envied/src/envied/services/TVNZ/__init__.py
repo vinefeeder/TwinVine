@@ -4,37 +4,37 @@ import base64
 import concurrent.futures
 import json
 import re
+import sys
 import time
 import uuid
 from collections.abc import Generator
 from http.cookiejar import MozillaCookieJar
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import urlparse
 
 import click
 import jwt
 from click import Context
 from langcodes import Language
-from lxml import etree
 from rich.prompt import Prompt
-from envied.core import __version__
 from envied.core.cdm.detect import is_playready_cdm
 from envied.core.config import config
 from envied.core.credential import Credential
 from envied.core.manifests.dash import DASH
 from envied.core.search_result import SearchResult
 from envied.core.service import Service
+from envied.core.session import session
 from envied.core.titles import Episode, Movie, Movies, Series
 from envied.core.tracks import Chapter, Chapters, Tracks
+
+from .dash import repair_timeline
 
 
 class TVNZ(Service):
     """
-    \b
     Service code for TVNZ streaming service (https://www.tvnz.co.nz).
 
-    \b
-    Version: 2.0.3
+    Version: 2.0.4
     Author: stabbedbybrick
     Authorization: Credentials (email + OTP)
     Robustness:
@@ -43,7 +43,6 @@ class TVNZ(Service):
       PlayReady:
         SL2000: 1080p, DDP5.1
 
-    \b
     Tips:
         - Input can be comlete URL or path:
           SHOW: /tvseries/the-rookie
@@ -53,7 +52,6 @@ class TVNZ(Service):
           HIGHLIGHT: /player/sporthighlight/sheep-dog-trials
           CLIP: /player/newsclip/drone-captures-slip-that-caused-evacuations-blocked-auckland-road
 
-    \b
     Notes:
         - TVNZ has moved to an OTP-only login system, with no username/password and no cookies.
           On first run with a new profile, the OTP code will be sent to the email address listed in the config
@@ -85,7 +83,7 @@ class TVNZ(Service):
         self.credential = self.get_credentials(self.__class__.__name__, self.profile)
         if not self.credential:
             self.log.error(f" - No credentials found for profile: {self.profile}")
-            exit(1)
+            sys.exit(1)
 
         self.cached_tokens = self.cache.get(f"tokens_{self.credential.sha1}")
         if not self.cached_tokens:
@@ -94,6 +92,9 @@ class TVNZ(Service):
 
             self.log.info(" + OTP code was sent to your email address")
             self.otp_input = Prompt.ask("\tEnter OTP code")
+
+    def get_session(self) -> session:
+        return session("OkHttp4_12")
 
     def search(self) -> Generator[SearchResult, None, None]:
         params = {
@@ -129,7 +130,7 @@ class TVNZ(Service):
                 url=f"https://tvnz.co.nz/{content_type}/{content_id}",
             )
 
-    def authenticate(self, cookies: Optional[MozillaCookieJar] = None, credential: Optional[Credential] = None) -> None:
+    def authenticate(self, cookies: MozillaCookieJar | None = None, credential: Credential | None = None) -> None:
         super().authenticate(cookies, credential)
 
         if not self.cached_tokens:
@@ -231,15 +232,13 @@ class TVNZ(Service):
         title.data["license_url"] = data.get("data", {}).get("licenseUrl")
         title.data["markers"] = title.data.get("mar")
 
-        source_manifest = data.get("data", {}).get("contentUrl").split("?")[0]
+        manifest_url = data.get("data", {}).get("contentUrl").split("?")[0]
 
-        # Temporary workaround for non-development branch
-        if __version__ < "5.0.0":
-            manifest = self._modify_transfer(source_manifest)
-            tracks = DASH.from_text(url=source_manifest, text=manifest).to_tracks(language=title.language)
+        dash = DASH.from_url(manifest_url, self.session)
 
-        else:
-            tracks = DASH.from_url(source_manifest, self.session).to_tracks(language=title.language)
+        repair_timeline(dash.manifest, manifest_url, session=self.session, log=self.log)
+
+        tracks = dash.to_tracks(language=title.language)
 
         for track in tracks.audio:
             role = track.data["dash"]["adaptation_set"].find("Role")
@@ -260,10 +259,7 @@ class TVNZ(Service):
                 chapters.append(Chapter(name=marker.get("t"), timestamp=marker.get("m_st") * 1000))
                 chapters.append(Chapter(timestamp=marker.get("m_ed")))
 
-        if not any(c.timestamp == "00:00:00.000" for c in chapters):
-            chapters.append(Chapter(timestamp=0))
-
-        return sorted(chapters, key=lambda x: x.timestamp)
+        return Chapters(sorted(chapters, key=lambda x: x.timestamp))
 
     def get_widevine_service_certificate(
         self, *, challenge: bytes, title: Episode | Movie, track: Any
@@ -274,7 +270,7 @@ class TVNZ(Service):
         if not (license_url := title.data.get("license_url")):
             return None
 
-        headers = {"authorization": "Bearer {}".format(self.oauth_token)}
+        headers = {"authorization": f"Bearer {self.oauth_token}"}
         r = self.session.post(url=license_url, headers=headers, data=challenge)
         r.raise_for_status()
 
@@ -284,7 +280,7 @@ class TVNZ(Service):
         if not (license_url := title.data.get("license_url")):
             return None
 
-        headers = {"authorization": "Bearer {}".format(self.oauth_token)}
+        headers = {"authorization": f"Bearer {self.oauth_token}"}
         r = self.session.post(url=license_url, headers=headers, data=challenge)
         r.raise_for_status()
 
@@ -595,7 +591,6 @@ class TVNZ(Service):
         if response_message.get("status", "").lower() != "success":
             raise Exception(f"Failed to create OTP: {response}")
 
-        return
 
     def _confirm_otp(self, email: str, otp: str, device_id: str) -> dict:
         json_data = {
@@ -627,7 +622,7 @@ class TVNZ(Service):
         return response.get("ConfirmOTPResponseMessage", {})
 
     @staticmethod
-    def get_credentials(service: str, profile: Optional[str]) -> Optional[Credential]:
+    def get_credentials(service: str, profile: str | None) -> Credential | None:
         """We need this method here to avoid circular imports."""
         credentials = config.credentials.get(service)
         if credentials:
@@ -641,14 +636,3 @@ class TVNZ(Service):
                     return Credential(*credentials)
                 return Credential.loads(credentials)  # type: ignore
 
-    def _modify_transfer(self, source_manifest: str) -> str:
-        """Change transfer type to "2" until dev branch is merged."""
-        manifest = DASH.from_url(source_manifest, self.session).manifest
-        periods = manifest.findall("Period")
-        for period in periods:
-            for adaptation_set in period.findall("AdaptationSet"):
-                for prop in adaptation_set.findall("SupplementalProperty"):
-                    if prop is not None and prop.get("schemeIdUri") == "urn:mpeg:mpegB:cicp:TransferCharacteristics":
-                        prop.set("value", "2")
-
-        return etree.tostring(manifest, encoding="unicode")

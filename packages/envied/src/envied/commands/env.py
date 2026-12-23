@@ -254,7 +254,7 @@ def check(verbose: bool) -> None:
 
     console.print(Padding("  ".join(summary_parts), (0, 3, 1, 3)))
     if not all_required_installed:
-        console.print(Padding("[text]Run [cyan]unshackle setup[/cyan] to install them.[/text]", (0, 3, 1, 3)))
+        console.print(Padding("[text]Run [cyan]envied setup[/cyan] to install them.[/text]", (0, 3, 1, 3)))
 
 
 @env.command()

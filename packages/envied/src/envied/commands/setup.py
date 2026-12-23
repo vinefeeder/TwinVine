@@ -251,7 +251,7 @@ def install(tool: str, url: str, dest: Path) -> bool:
 
 
 def is_clone() -> bool:
-    """Return True when unshackle runs from a git clone, False for a `uv tool` install."""
+    """Return True when envied runs from a git clone, False for a `uv tool` install."""
     return (config.directories.namespace_dir.parent / "pyproject.toml").exists()
 
 
@@ -263,8 +263,8 @@ def destinations(clone: bool) -> tuple[Path, Path]:
 
 
 CLONE_STEPS = (
-    "  git clone https://github.com/unshackle-dl/envied.git\n"
-    "  then run install.sh (Linux) or install.bat (Windows) in the new unshackle folder"
+    "  git clone https://github.com/vinefeeder/TwinVine.git\n"
+    "  then run install.sh (Linux) or install.bat (Windows) in the new TwinVine folder"
 )
 
 
@@ -272,11 +272,7 @@ def keep_tool_install(clone: bool) -> bool:
     """On a first run from a uv tool install, recommend a git clone and ask whether to continue."""
     if clone or get_config_path():
         return True
-    say("A git clone is the easiest setup: its tools, config, data and services stay in one folder you can see.")
-    say(CLONE_STEPS)
-    if Confirm.ask("Continue with the uv tool install?", default=True, console=console):
-        return True
-    say(f"To set up from a git clone:\n{CLONE_STEPS}")
+    say("A git clone is the oly setup for Twinvine: its tools, config, data and services stay in one folder you can see.")
     return False
 
 
@@ -294,7 +290,7 @@ def write_config(path: Path, downloads: Path, data_root: Path | None) -> dict[st
     """
     if path.exists():
         return None
-    example = yaml.safe_load((config.directories.namespace_dir / "unshackle-example.yaml").read_text("utf-8"))
+    example = yaml.safe_load((config.directories.namespace_dir / "envied-working-example.yaml").read_text("utf-8"))
     directories = {"downloads": str(downloads), **(data_dirs(data_root) if data_root else {})}
     data = {"tag": example["tag"], "output_template": example["output_template"], "directories": directories}
     dump_config(path, data)
@@ -423,7 +419,7 @@ def setup() -> None:
             say("[yellow]Warning:[/] some data folders are inside the package, and a tool upgrade deletes them.")
             say(f"Add this to {existing}:\n{yaml.safe_dump({'directories': data_dirs(data_root)}, sort_keys=False)}")
     else:
-        default = Path.home() / "Downloads" / "unshackle"
+        default = Path.home() / "Downloads" 
         downloads = Path(Prompt.ask("Downloads folder", default=str(default), console=console)).expanduser()
         written = write_config(target, downloads, None if clone else data_root)
 
@@ -452,6 +448,6 @@ def setup() -> None:
     if written:
         say(f"A minimal envied.yaml was written to {target}.")
         say(f"To expand it, see {DOCS_URL}")
-    run = "uv run unshackle" if clone else "unshackle"
+    run = "uv run envied" if clone else None
     say(f"Next: run `{run} env check` to confirm the tools.")
     say(f"Then put a service in a services folder and run `{run} dl <SERVICE> <URL>`.")

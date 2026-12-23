@@ -113,7 +113,7 @@ directories:
     - ./packages/envied/src/envied/services ## local user services provided by you AND for TVNZ used by vinefeeder
     #- https://git.gay/stabbedbybrick/unshackle-services.git
     - https://git.gay/vinefeeder/twinvine-services.git  # remote with 70+ services
-    - ./packages/envied/src/envied/extraServices/python314/
+  
 
 
 # Pre-define which Widevine or PlayReady device to use for each Serviceuv run envied
@@ -131,12 +131,6 @@ key_vaults:
 #  name: Local vault
 #  path: key_store.db
 
-#- type: HTTP
-#  name: drmlab
-#  host: http://api.drmlab.io/vault/
-#  password: N7kQp4XzL2mV8cHrY9tFw5BjUa6DeGs3
-#  api_mode: json
-#  no_push: true
 
 - type: API
   name: LibreDRM Vault
@@ -180,7 +174,7 @@ tmdb_api_key: ""
 # - subtitleedit: Prefer SubtitleEdit when available, fall back to pycaption
 # - pysubs2: Use pysubs2 library (supports SRT/SSA/ASS/WebVTT/TTML/SAMI/MicroDVD/MPL2/TMP)
 subtitle:
-  conversion_method: pysubs2
+  conversion_method: auto
   # sdh_method: Method to use for SDH (hearing impaired) stripping
   # - auto (default): Try subby (SRT only), then SubtitleEdit (if available), then subtitle-filter
   # - subby: Use subby library (SRT only)

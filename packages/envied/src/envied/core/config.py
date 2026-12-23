@@ -105,7 +105,7 @@ def cdm_entry_names_device(entry: Any, profile: str | None = None) -> bool:
 class Config:
     class _Directories:
         # default directories, do not modify here, set via config
-        app_dirs = AppDirs("unshackle", False)
+        app_dirs = AppDirs("envied", False)
         core_dir = Path(__file__).resolve().parent
         namespace_dir = core_dir.parent
         commands = namespace_dir / "commands"
@@ -127,8 +127,8 @@ class Config:
 
     class _Filenames:
         # default filenames, do not modify here, set via config
-        log = "unshackle_{name}_{time}.log"  # Directories.logs
-        debug_log = "unshackle_debug_{service}_{time}.jsonl"  # Directories.logs
+        log = "envied_{name}_{time}.log"  # Directories.logs
+        debug_log = "envied_debug_{service}_{time}.jsonl"  # Directories.logs
         config = "config.yaml"  # Directories.services / tag
         root_config = "envied.yaml"  # Directories.user_configs
         chapters = "Chapters_{title}_{random}.txt"  # Directories.temp
@@ -453,7 +453,7 @@ def load_yaml(path: Path) -> Any:
             return None
         if pairs := duplicate_key_lines(node):
             where = ", ".join(f"lines {first} and {repeat}" for first, repeat in pairs)
-            message = f"{path}: duplicate key on {where}. Unshackle uses the later one."
+            message = f"{path}: duplicate key on {where}. envied uses the later one."
             if message not in _warned:
                 _warned.add(message)
                 logging.getLogger("config").warning(message)
@@ -468,7 +468,7 @@ USER_CONFIG_PATH = Path(Config._Directories.app_dirs.user_config_dir) / Config._
 # noinspection PyProtectedMember
 POSSIBLE_CONFIG_PATHS = (
     PACKAGE_CONFIG_PATH,
-    # The Parent Folder to the unshackle Namespace Folder (e.g., %appdata%/Python/Python311/site-packages)
+    # The Parent Folder to the envied Namespace Folder (e.g., %appdata%/Python/Python311/site-packages)
     Config._Directories.namespace_dir.parent / Config._Filenames.root_config,
     USER_CONFIG_PATH,
 )
