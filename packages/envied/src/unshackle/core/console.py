@@ -1,1 +1,1 @@
-from envied.core.console import *  # 
+from envied.core.console import *
